@@ -152,12 +152,13 @@ pre.help{background:#F7F9FC;border:1px solid var(--border);border-radius:7px;pad
 </head>
 <body>
 <div class="ph">
-  <div><h1>拆解照片系統<span class="h1en">Teardown Photo Records</span></h1><div class="sub">台灣普熙 技術服務部 · 拆解區 ／ 組裝區 ／ 辦公室 · V1.4</div></div>
+  <div><h1>拆解照片系統<span class="h1en">Teardown Photo Records</span></h1><div class="sub">台灣普熙 技術服務部 · 拆解區 ／ 組裝區 ／ 辦公室 · V1.5</div></div>
   <div class="right">
     <span class="sync-st" id="st">尚未連線共用資料夾</span>
     <button class="authbtn" id="authBtn" style="display:none" onclick="authOff()" title="結束授權模式"></button>
     <button class="me" id="meBtn" onclick="askMe()">👤 未設定</button>
     <button class="sync-btn" id="connBtn" onclick="connect(true)">📂 連線資料夾</button>
+    <button class="sync-btn" id="repickBtn" style="display:none" onclick="connect(true,true)" title="記住的資料夾連結卡住時，重新選一次">📁 重新選擇資料夾</button>
     <button class="sync-btn g" onclick="reloadAll()" title="重新讀取">🔄 重新整理</button>
     <button class="sync-btn g" onclick="showHelp()" title="使用說明">❓</button>
   </div>
@@ -349,15 +350,21 @@ async function listEntries(dir){const out=[];for await(const [n,h] of dir.entrie
 async function readAllJSON(dir,prefix){const ents=(await listEntries(dir)).filter(([n,h])=>h.kind==='file'&&n.endsWith('.json')&&(!prefix||n.startsWith(prefix))).sort((a,b)=>a[0]<b[0]?-1:1);
   const out=[];for(const [n,h] of ents){const j=await readJSON(h);if(j)out.push(Object.assign({_file:n},j))}return out}
 
+/* V1.5 網路磁碟上權限查詢／讀檔可能永遠不回應：一律加逾時 */
+function withTO(p,ms){return Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error('逾時')),ms))])}
 async function connect(interactive,repick){
   if(!('showDirectoryPicker' in window)){alert('這個瀏覽器不支援，請改用電腦版 Edge 或 Chrome。');return false}
+  const fail=m=>{setSt(m,'#FFAB91');$('connBtn').style.display='';$('repickBtn').style.display='';if(interactive)alert(m);return false};
   try{
     let h=repick?null:await IDB.get('root').catch(()=>null);
-    if(h){const p=await h.queryPermission({mode:'readwrite'});
-      if(p!=='granted'){if(!interactive){setSt('請按「📂 連線資料夾」','#FFAB91');return false}
-        if(await h.requestPermission({mode:'readwrite'})!=='granted'){setSt('未授權','#FFAB91');return false}}}
+    if(h){let p;
+      try{p=await withTO(h.queryPermission({mode:'readwrite'}),6000)}catch(e){return fail('資料夾沒有回應（網路磁碟可能還沒連上）。請先用檔案總管打開 S:，再按「📂 連線資料夾」；還是不行就按「📁 重新選擇資料夾」。')}
+      if(p!=='granted'){if(!interactive){setSt('請按「📂 連線資料夾」','#FFAB91');$('repickBtn').style.display='';return false}
+        try{p=await withTO(h.requestPermission({mode:'readwrite'}),30000)}catch(e){return fail('等待授權逾時。請再按一次「📂 連線資料夾」，跳出視窗時按「允許」；還是不行就按「📁 重新選擇資料夾」。')}
+        if(p!=='granted')return fail('未授權：請再按一次「📂 連線資料夾」，跳出視窗時按「允許」。')}}
     else{if(!interactive)return false;h=await window.showDirectoryPicker({mode:'readwrite',id:'tdp'});await IDB.set('root',h)}
-    ROOT=h;$('connBtn').style.display='none';await reloadAll();return true;
+    try{await withTO(h.entries().next(),8000)}catch(e){return fail('讀不到資料夾（'+(e.name||e.message)+'）。請先用檔案總管打開 S:，再按「📁 重新選擇資料夾」。')}
+    ROOT=h;$('connBtn').style.display='none';$('repickBtn').style.display='none';await reloadAll();return true;
   }catch(e){if(e.name!=='AbortError')alert('連線失敗：'+e.message);return false}
 }
 function need(){if(!ROOT){toast('請先按右上角「📂 連線資料夾」');return false}return true}
@@ -375,16 +382,20 @@ async function loadDels(){const sys=await dirOf(ROOT,SYS);const d=await dirOf(sy
 const isDel=wo=>DELS[wo]&&DELS[wo].act==='del';
 
 // ═══ 工單清單 ═══
-async function loadWOInfo(name,dirH){const info=await dirOf(dirH,INFO).catch(()=>null);let v=[];if(info)v=await readAllJSON(info,'info_');
-  return {wo:name,dir:dirH,info:v.length?v[v.length-1]:{wo:name},ver:v.length}}
+/* V1.5 只讀最新一版基本資料（舊版會讀全部版本，工單和版本多了清單會很慢） */
+async function loadWOInfo(name,dirH){const info=await dirOf(dirH,INFO).catch(()=>null);let ents=[];
+  if(info)ents=(await listEntries(info)).filter(([n,h])=>h.kind==='file'&&n.endsWith('.json')&&n.startsWith('info_')).sort((a,b)=>a[0]<b[0]?-1:1);
+  let last=null,bad=0;for(let j=ents.length-1;j>=0&&!last;j--){const x=await readJSON(ents[j][1]);if(x)last=Object.assign({_file:ents[j][0]},x);else bad++}
+  return {wo:name,dir:dirH,info:last||{wo:name},ver:ents.length-bad}}
 async function reloadAll(){
   if(!ROOT){connect(true);return}
   busy(true,'讀取中…');
   try{
     await loadMaster();await loadDels();paintMe();
-    const ents=(await listEntries(ROOT)).filter(([n,h])=>h.kind==='directory'&&!n.startsWith('_'));
-    const out={};let i=0;
-    for(const [n,h] of ents){out[n]=await loadWOInfo(n,h);if(++i%20===0)busy(true,`讀取工單 ${i}/${ents.length}…`)}
+    const ents=(await withTO(listEntries(ROOT),20000)).filter(([n,h])=>h.kind==='directory'&&!n.startsWith('_'));
+    const got={},q=ents.slice();let i=0; // V1.5 6 件並行讀取
+    await Promise.all(Array.from({length:Math.min(6,q.length)},async()=>{while(q.length){const [n,h]=q.shift();got[n]=await loadWOInfo(n,h);if(++i%20===0)busy(true,`讀取工單 ${i}/${ents.length}…`)}}));
+    const out={};ents.forEach(([n])=>out[n]=got[n]);
     WOS=out;fillStatusFilter();renderList();
     let skipped=0;
     for(const w of [...OPEN]){if(!WOS[w.wo]||isDel(w.wo)){closeTab(w.k,true);continue}if(w.dirty.size){skipped++;continue}await loadWO(w);renderWO(w)}
@@ -552,9 +563,14 @@ async function editCap(k,si,pi){
 async function writeCap(dir,file,text){await writeNew(dir,`cap_${uid()}.json`,JSON.stringify({file,text,t:Date.now(),by:me()}))}
 function capOf(n){const m=n.match(/_(\d{8})-(\d{4})\d*_/);const by=(n.match(/_by-([^_.]+)/)||[])[1];return (m?`${m[1].slice(4,6)}/${m[1].slice(6,8)} ${m[2].slice(0,2)}:${m[2].slice(2)}`:n)+(by?' '+by:'')}
 async function urlOf(w,p){if(!p.url){p.url=URL.createObjectURL(await p.h.getFile());w.urls.push(p.url)}return p.url}
-async function loadThumbs(w,onlySi){
+/* V1.5 縮圖捲到畫面附近才載入 */
+let THIO=null;
+function thumbIO(){if(!THIO&&'IntersectionObserver' in window)THIO=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){THIO.unobserve(e.target);const f=e.target._load;e.target._load=null;if(f)f()}}),{rootMargin:'400px'});return THIO}
+async function loadThumbs(w,onlySi){const io=thumbIO();
   for(const im of document.querySelectorAll(`#p-w${w.k} img[data-si]`)){if(onlySi!=null&&+im.dataset.si!==onlySi)continue;
-    const p=(w.secs[M.secDefs[+im.dataset.si].name]||{photos:[]}).photos[+im.dataset.pi];if(p)try{im.src=await urlOf(w,p)}catch(e){}}
+    const p=(w.secs[M.secDefs[+im.dataset.si].name]||{photos:[]}).photos[+im.dataset.pi];if(!p)continue;
+    const load=async()=>{try{im.src=await urlOf(w,p)}catch(e){}};
+    if(io){im._load=load;io.observe(im)}else await load()}
 }
 function refreshSecPhotos(w,si){const s=M.secDefs[si].name,r=w.secs[s];
   $(`w${w.k}_th${si}`).innerHTML=thumbsHTML(w,si);const last=r.notes[r.notes.length-1];
