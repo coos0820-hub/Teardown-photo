@@ -152,7 +152,7 @@ pre.help{background:#F7F9FC;border:1px solid var(--border);border-radius:7px;pad
 </head>
 <body>
 <div class="ph">
-  <div><h1>拆解照片系統<span class="h1en">Teardown Photo Records</span></h1><div class="sub">台灣普熙 技術服務部 · 拆解區 ／ 組裝區 ／ 辦公室 · V1.5</div></div>
+  <div><h1>拆解照片系統<span class="h1en">Teardown Photo Records</span></h1><div class="sub">台灣普熙 技術服務部 · 拆解區 ／ 組裝區 ／ 辦公室 · V1.6</div></div>
   <div class="right">
     <span class="sync-st" id="st">尚未連線共用資料夾</span>
     <button class="authbtn" id="authBtn" style="display:none" onclick="authOff()" title="結束授權模式"></button>
@@ -414,8 +414,8 @@ function renderList(){
   arr.sort((a,b)=>(b.info.updatedAt||0)-(a.info.updatedAt||0)||(a.wo<b.wo?1:-1));
   $('listInfo').textContent=`${arr.length} 張`;
   $('listTbl').innerHTML=`<tr><th>工單號</th><th>狀態</th><th>客戶</th><th>機種</th><th>型號</th><th>序號</th><th>入廠日</th><th>最後更新</th><th></th></tr>`+
-    (arr.length?arr.map(w=>{const i=w.info;return `<tr class="click" onclick="openWO('${esc(w.wo)}')"><td><b>${esc(w.wo)}</b></td><td>${stTag(i.status)}</td><td>${esc(i.customer)}</td><td>${esc(i.family)}</td><td>${esc(i.model)}</td><td>${esc(i.sn)}</td><td>${esc(i.inDate)}</td><td class="hint">${fmtTs(i.updatedAt)} ${esc(i.by||'')}</td>
-      <td><button class="ib del gw-only" title="刪除工單" onclick="event.stopPropagation();delWO('${esc(w.wo)}')">🗑</button></td></tr>`}).join('')
+    (arr.length?arr.map(w=>{const i=w.info;return `<tr class="click" data-wo="${esc(w.wo)}" onclick="openWO(this.dataset.wo)"><td><b>${esc(w.wo)}</b></td><td>${stTag(i.status)}</td><td>${esc(i.customer)}</td><td>${esc(i.family)}</td><td>${esc(i.model)}</td><td>${esc(i.sn)}</td><td>${esc(i.inDate)}</td><td class="hint">${fmtTs(i.updatedAt)} ${esc(i.by||'')}</td>
+      <td><button class="ib del gw-only" title="刪除工單" data-wo="${esc(w.wo)}" onclick="event.stopPropagation();delWO(this.dataset.wo)">🗑</button></td></tr>`}).join('')
       :`<tr><td colspan="9" class="empty">${ROOT?'沒有符合的工單':'請先連線共用資料夾'}</td></tr>`);
 }
 async function newWO(){
@@ -423,6 +423,7 @@ async function newWO(){
   if(!wo){toast('請輸入工單號');return}
   if(WOS[wo]&&isDel(wo)){if(!confirm(`${wo} 之前被刪除了，要還原嗎？`))return;await markDel(wo,'undel');renderList()}
   else if(!WOS[wo]){
+    if(!/^[A-Z0-9_-]+$/.test(wo)){toast('工單號只能用英文、數字、-、_（例 WO2026000123）');return} // V1.6 D7-A 新工單號限英數，舊工單不受影響
     if(!/^WO\d{6,}/.test(wo)&&!confirm(`「${wo}」看起來不像工單號（WO 開頭＋數字），確定建立？`))return;
     busy(true);try{const d=await dirOf(ROOT,wo);const inf=await dirOf(d,INFO);
       const info={wo,status:M.statuses[0]||'',inDate:today(),createdAt:Date.now(),updatedAt:Date.now(),by:me()};
@@ -659,11 +660,11 @@ function applyRO(w){
   db.innerHTML=done?`✅ 已${esc(DONE())}，整張工單唯讀 <span style="flex:1"></span>${g?'':au?`<button class="btn btn-o btn-s" onclick="unlockWO(${k})">🔓 解鎖（狀態改回「${esc(M.statuses[M.statuses.length-2]||'')}」）</button>`:`<button class="btn btn-o btn-s" onclick="askAuth('解鎖已完成的工單')">🔑 授權解鎖</button>`}`:'';
   $(`w${k}_fsi`).disabled=g||(done&&!au);
   $(`w${k}_own`).innerHTML='<b>階段負責人</b>'+stages().map(st=>{const o=ownerOf(w,st);const can=o&&(o===me()||au)&&!(done&&!au);
-    return `<span>${esc(st)}：<b style="color:var(--grey1)">${o?esc(o):'—（第一個儲存的人）'}</b>${can?` <button class="btn btn-o btn-s" style="padding:2px 8px" onclick="transferStage(${k},'${esc(st)}')">轉交</button>`:''}</span>`}).join('');
+    return `<span>${esc(st)}：<b style="color:var(--grey1)">${o?esc(o):'—（第一個儲存的人）'}</b>${can?` <button class="btn btn-o btn-s" style="padding:2px 8px" data-st="${esc(st)}" onclick="transferStage(${k},this.dataset.st)">轉交</button>`:''}</span>`}).join('');
   M.secDefs.forEach((d,si)=>{const st=stageOf(si),o=ownerOf(w,st),ro=!canEditStage(w,st);
     const sec=$(`w${k}_sec${si}`);if(!sec)return;sec.classList.toggle('ro',ro);$(`w${k}_fs${si}`).disabled=ro;
     $(`w${k}_ow${si}`).textContent=st===SHARED?'👥 共用（大家都可新增）':(ro?'🔒 ':'👤 ')+st+(o?'：'+o:'');
-    $(`w${k}_lk${si}`).innerHTML=ro&&!done&&!g?`<button class="btn btn-o btn-s" onclick="askAuth('修改 ${esc(o)} 負責的「${esc(st)}」階段')">🔑 授權修改</button>`:''});
+    $(`w${k}_lk${si}`).innerHTML=ro&&!done&&!g?`<button class="btn btn-o btn-s" data-v="修改 ${esc(o)} 負責的「${esc(st)}」階段" onclick="askAuth(this.dataset.v)">🔑 授權修改</button>`:''});
 }
 let PICK=null;
 function pickStaff(title,exclude){return new Promise(res=>{PICK=res;$('pickT').textContent=title;
@@ -868,7 +869,7 @@ function renderDelList(){
   const arr=Object.values(DELS).filter(d=>d.act==='del'&&WOS[d.wo]);
   $('delList').innerHTML=`<div class="hint" style="margin-bottom:8px">清單上按 🗑 刪除的工單會在這裡。「還原」放回清單；「永久刪除」會刪掉整個工單資料夾（含照片），無法復原。</div>`+
     (arr.length?`<table class="dt"><tr><th>工單號</th><th>客戶</th><th>型號</th><th>刪除時間</th><th>刪除人員</th><th></th></tr>${arr.map(d=>{const i=WOS[d.wo].info;return `<tr><td><b>${esc(d.wo)}</b></td><td>${esc(i.customer)}</td><td>${esc(i.model)}</td><td>${fmtTs(d.t)}</td><td>${esc(d.by)}</td>
-      <td><button class="btn btn-o btn-s" onclick="undelWO('${esc(d.wo)}')">↺ 還原</button> <button class="btn btn-r btn-s" onclick="purgeWO('${esc(d.wo)}')">永久刪除</button></td></tr>`}).join('')}</table>`:'<div class="empty">沒有已刪除的工單</div>');
+      <td><button class="btn btn-o btn-s" data-wo="${esc(d.wo)}" onclick="undelWO(this.dataset.wo)">↺ 還原</button> <button class="btn btn-r btn-s" data-wo="${esc(d.wo)}" onclick="purgeWO(this.dataset.wo)">永久刪除</button></td></tr>`}).join('')}</table>`:'<div class="empty">沒有已刪除的工單</div>');
 }
 async function undelWO(wo){busy(true);try{await markDel(wo,'undel');toast('已還原 '+wo)}catch(e){alert('失敗：'+e.message)}busy(false);renderDelList();renderList()}
 async function purgeWO(wo){
